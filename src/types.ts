@@ -13,6 +13,7 @@ export const DEFAULT_HTTPS_MIRRORS: string[] = [
 ]
 
 export interface GuiHubConfig {
+  configVersion?: number
   language: Language
   /** Custom user-writable data dir (empty = ~/.config/tabby/gui-hub) */
   dataDir: string
@@ -112,7 +113,10 @@ export interface ProvisionProgress {
   source?: string
 }
 
+export const CURRENT_CONFIG_VERSION = 2
+
 export const DEFAULT_GUI_HUB_CONFIG: GuiHubConfig = {
+  configVersion: CURRENT_CONFIG_VERSION,
   language: 'zh',
   dataDir: '',
   customBinaryPath: '',
@@ -123,7 +127,7 @@ export const DEFAULT_GUI_HUB_CONFIG: GuiHubConfig = {
   mirrorPrefixes: [...DEFAULT_HTTPS_MIRRORS],
   proxyUrl: '',
   pinnedSha256: '',
-  startupMode: 'auto',
+  startupMode: 'on-demand',
   stopOnExit: true,
   reuseExternalServer: true,
   displayMode: 'auto',
@@ -131,12 +135,12 @@ export const DEFAULT_GUI_HUB_CONFIG: GuiHubConfig = {
   windowMode: 'multiwindow',
   singleWindowSize: '1280x800',
   clipboard: true,
-  nativeOpenGL: true,
+  nativeOpenGL: false,
   disableAccessControl: true,
   dpiAuto: true,
   hideTrayIcon: false,
   extraArgs: '',
-  autoEnableSshX11: true,
+  autoEnableSshX11: false,
   autoSyncTabbyDisplay: true,
   passiveErrorHints: true,
   profilePolicies: {},
@@ -151,6 +155,13 @@ export function getGuiHubConfig(config: { store?: any }): GuiHubConfig {
     config.store.guiHub = JSON.parse(JSON.stringify(DEFAULT_GUI_HUB_CONFIG))
   }
   const cfg = config.store.guiHub as GuiHubConfig
+  // One-time migration from v1.0.0/v1.0.1 global defaults to v1.0.2 per-session & stable -nowgl defaults
+  if (!cfg.configVersion || cfg.configVersion < CURRENT_CONFIG_VERSION) {
+    cfg.startupMode = 'on-demand'
+    cfg.autoEnableSshX11 = false
+    cfg.nativeOpenGL = false
+    cfg.configVersion = CURRENT_CONFIG_VERSION
+  }
   if (cfg.language !== 'zh' && cfg.language !== 'en') cfg.language = 'zh'
   if (typeof cfg.dataDir !== 'string') cfg.dataDir = ''
   if (typeof cfg.customBinaryPath !== 'string') cfg.customBinaryPath = ''
@@ -163,7 +174,7 @@ export function getGuiHubConfig(config: { store?: any }): GuiHubConfig {
   }
   if (typeof cfg.proxyUrl !== 'string') cfg.proxyUrl = ''
   if (typeof cfg.pinnedSha256 !== 'string') cfg.pinnedSha256 = ''
-  if (!['auto', 'on-demand', 'manual'].includes(cfg.startupMode)) cfg.startupMode = 'auto'
+  if (!['auto', 'on-demand', 'manual'].includes(cfg.startupMode)) cfg.startupMode = 'on-demand'
   if (typeof cfg.stopOnExit !== 'boolean') cfg.stopOnExit = true
   if (typeof cfg.reuseExternalServer !== 'boolean') cfg.reuseExternalServer = true
   if (cfg.displayMode !== 'auto' && cfg.displayMode !== 'fixed') cfg.displayMode = 'auto'
@@ -176,12 +187,12 @@ export function getGuiHubConfig(config: { store?: any }): GuiHubConfig {
     cfg.singleWindowSize = '1280x800'
   }
   if (typeof cfg.clipboard !== 'boolean') cfg.clipboard = true
-  if (typeof cfg.nativeOpenGL !== 'boolean') cfg.nativeOpenGL = true
+  if (typeof cfg.nativeOpenGL !== 'boolean') cfg.nativeOpenGL = false
   if (typeof cfg.disableAccessControl !== 'boolean') cfg.disableAccessControl = true
   if (typeof cfg.dpiAuto !== 'boolean') cfg.dpiAuto = true
   if (typeof cfg.hideTrayIcon !== 'boolean') cfg.hideTrayIcon = false
   if (typeof cfg.extraArgs !== 'string') cfg.extraArgs = ''
-  if (typeof cfg.autoEnableSshX11 !== 'boolean') cfg.autoEnableSshX11 = true
+  if (typeof cfg.autoEnableSshX11 !== 'boolean') cfg.autoEnableSshX11 = false
   if (typeof cfg.autoSyncTabbyDisplay !== 'boolean') cfg.autoSyncTabbyDisplay = true
   if (typeof cfg.passiveErrorHints !== 'boolean') cfg.passiveErrorHints = true
   if (!cfg.profilePolicies || typeof cfg.profilePolicies !== 'object') cfg.profilePolicies = {}

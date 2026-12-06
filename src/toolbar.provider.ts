@@ -84,6 +84,20 @@ export class GuiHubToolbarButtonProvider extends ToolbarButtonProvider {
             }
           }
 
+          const activeSsh = this.guiHub.getActiveSshTerminal()
+          if (activeSsh) {
+            const tabName = activeSsh.profile?.name || activeSsh.title || 'SSH'
+            const tabX11 = this.guiHub.isX11EnabledForTab(activeSsh)
+            items.push({
+              title: tabX11
+                ? this.guiHub.t('tbSessionDisable', { name: tabName })
+                : this.guiHub.t('tbSessionEnable', { name: tabName }),
+              click: () => {
+                this.guiHub.toggleX11ForTab(activeSsh)
+              },
+            })
+          }
+
           items.push(
             {
               title: `${this.guiHub.t('tbToggleAutoX11')}${autoX11 ? this.guiHub.t('tbOn') : this.guiHub.t('tbOff')}`,

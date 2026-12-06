@@ -430,48 +430,30 @@ function tryGetElectronDialog(): any {
           <ng-container *ngIf="section === 'ssh'">
             <div class="gh-card">
               <div class="gh-card-head">
-                <span class="gh-card-title">{{ hub.t('secSshGlobal') }}</span>
-              </div>
-
-              <div class="gh-checks">
-                <label class="gh-check">
-                  <input type="checkbox" [(ngModel)]="hub.store.autoEnableSshX11" (ngModelChange)="hub.save()" />
-                  <span>{{ hub.t('lblAutoSshX11') }}</span>
-                </label>
-                <label class="gh-check">
-                  <input type="checkbox" [(ngModel)]="hub.store.autoSyncTabbyDisplay" (ngModelChange)="hub.save()" />
-                  <span>{{ hub.t('lblAutoSyncDisplay') }}</span>
-                </label>
-                <label class="gh-check">
-                  <input type="checkbox" [(ngModel)]="hub.store.passiveErrorHints" (ngModelChange)="hub.save()" />
-                  <span>{{ hub.t('lblPassiveHints') }}</span>
-                </label>
-              </div>
-
-              <div class="gh-actions" style="margin-top: 14px;">
-                <button type="button" class="gh-btn gh-btn-primary" (click)="onBatchSsh(true)">
-                  {{ hub.t('btnEnableAllSsh') }}
-                </button>
-                <button type="button" class="gh-btn" (click)="onBatchSsh(false)">
-                  {{ hub.t('btnDisableAllSsh') }}
-                </button>
-              </div>
-            </div>
-
-            <div class="gh-card">
-              <div class="gh-card-head">
                 <span class="gh-card-title">{{ hub.t('secSshProfiles') }}</span>
                 <button type="button" class="gh-btn gh-btn-sm" (click)="refreshProfiles()">
                   {{ hub.t('btnRefresh') }}
                 </button>
               </div>
 
-              <div class="gh-empty" *ngIf="sshProfiles.length === 0">
+              <div class="gh-alert gh-alert-ok" style="margin-top: 0; margin-bottom: 10px;">
+                {{ hub.t('lblPerSessionTip') }}
+              </div>
+
+              <div class="gh-field" style="margin-bottom: 10px;" *ngIf="sshProfiles.length > 0">
+                <input
+                  class="gh-input"
+                  [(ngModel)]="profileQuery"
+                  [placeholder]="hub.t('lblProfileSearchPh')"
+                />
+              </div>
+
+              <div class="gh-empty" *ngIf="filteredProfiles.length === 0">
                 {{ hub.t('emptyProfiles') }}
               </div>
 
-              <div class="gh-profile-list" *ngIf="sshProfiles.length > 0">
-                <div class="gh-profile-row" *ngFor="let p of sshProfiles">
+              <div class="gh-profile-list" *ngIf="filteredProfiles.length > 0">
+                <div class="gh-profile-row" *ngFor="let p of filteredProfiles">
                   <div class="gh-profile-meta">
                     <div class="gh-profile-name">{{ p.name }}</div>
                     <div class="gh-profile-host gh-mono" *ngIf="p.host">{{ p.host }}</div>
@@ -494,6 +476,36 @@ function tryGetElectronDialog(): any {
                     >{{ hub.t('policyDisabled') }}</button>
                   </div>
                 </div>
+              </div>
+            </div>
+
+            <div class="gh-card">
+              <div class="gh-card-head">
+                <span class="gh-card-title">{{ hub.t('secSshGlobal') }}</span>
+              </div>
+
+              <div class="gh-checks">
+                <label class="gh-check">
+                  <input type="checkbox" [(ngModel)]="hub.store.autoEnableSshX11" (ngModelChange)="hub.save()" />
+                  <span>{{ hub.t('lblAutoSshX11') }}</span>
+                </label>
+                <label class="gh-check">
+                  <input type="checkbox" [(ngModel)]="hub.store.autoSyncTabbyDisplay" (ngModelChange)="hub.save()" />
+                  <span>{{ hub.t('lblAutoSyncDisplay') }}</span>
+                </label>
+                <label class="gh-check">
+                  <input type="checkbox" [(ngModel)]="hub.store.passiveErrorHints" (ngModelChange)="hub.save()" />
+                  <span>{{ hub.t('lblPassiveHints') }}</span>
+                </label>
+              </div>
+
+              <div class="gh-actions" style="margin-top: 14px;">
+                <button type="button" class="gh-btn" (click)="onBatchSsh(true)">
+                  {{ hub.t('btnEnableAllSsh') }}
+                </button>
+                <button type="button" class="gh-btn" (click)="onBatchSsh(false)">
+                  {{ hub.t('btnDisableAllSsh') }}
+                </button>
               </div>
             </div>
           </ng-container>
@@ -978,6 +990,7 @@ export class GuiHubSettingsTabComponent implements OnInit, OnDestroy {
   status!: XServerStatusSnapshot
   runtime!: RuntimeInfo
   sshProfiles: Array<{ id: string; name: string; host: string; x11: boolean }> = []
+  profileQuery = ''
   lastProbe: X11ProbeResult | null = null
   progress: ProvisionProgress | null = null
   busy = false
@@ -1013,6 +1026,14 @@ export class GuiHubSettingsTabComponent implements OnInit, OnDestroy {
 
   refreshProfiles(): void {
     this.sshProfiles = this.hub.getSavedSshProfiles()
+  }
+
+  get filteredProfiles(): Array<{ id: string; name: string; host: string; x11: boolean }> {
+    const q = this.profileQuery.trim().toLowerCase()
+    if (!q) return this.sshProfiles
+    return this.sshProfiles.filter(p =>
+      p.name.toLowerCase().includes(q) || p.host.toLowerCase().includes(q),
+    )
   }
 
   get stateLabel(): string {

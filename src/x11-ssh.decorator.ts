@@ -39,8 +39,9 @@ export class GuiHubSshDecorator extends TerminalDecorator {
     }
 
     const profile = tab.profile
-    const profileId: string | undefined = profile?.id
-    const enableX11 = this.guiHub.shouldEnableX11ForProfile(profileId)
+    const profileKey = this.guiHub.getProfileKey(profile)
+    const explicitPolicy = profileKey ? this.guiHub.store.profilePolicies[profileKey] : undefined
+    const enableX11 = this.guiHub.shouldEnableX11ForProfile(profile)
 
     if (profile) {
       if (!profile.options) profile.options = {}
@@ -49,11 +50,12 @@ export class GuiHubSshDecorator extends TerminalDecorator {
           profile.options.x11 = true
           this.guiHub.log('info', `Enabled X11 forwarding on SSH tab "${profile.name || tab.title || 'SSH'}".`)
         }
-      } else if (profileId && this.guiHub.store.profilePolicies[profileId] === 'disabled') {
+      } else if (explicitPolicy === 'disabled') {
         profile.options.x11 = false
       }
     }
 
+    // Only start X Server on-demand when THIS SSH session actually has X11 enabled!
     if (enableX11) {
       const mode = this.guiHub.store.startupMode
       if (mode === 'auto' || mode === 'on-demand') {

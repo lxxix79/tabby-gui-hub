@@ -67,6 +67,19 @@ declare module 'tabby-core' {
   export abstract class ToolbarButtonProvider {
     abstract provide(): ToolbarButton[]
   }
+  export interface MenuItemOptions {
+    type?: 'normal' | 'separator' | 'submenu' | 'checkbox' | 'radio'
+    label?: string
+    sublabel?: string
+    enabled?: boolean
+    checked?: boolean
+    submenu?: MenuItemOptions[]
+    click?: () => void
+  }
+  export abstract class TabContextMenuItemProvider {
+    weight: number
+    abstract getItems(tab: BaseTabComponent, tabHeader?: boolean): Promise<MenuItemOptions[]>
+  }
   export class BaseTabComponent {
     title: string
     customTitle?: string

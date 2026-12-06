@@ -516,7 +516,9 @@ export class GuiHubService implements OnDestroy {
 
     let exitedEarly = false
     let earlyExitDetail = ''
+    let clipboardConnected = false
     let stderrSignaledReady = false
+    const recentStderr: string[] = []
 
     try {
       const child = spawn(located.binaryPath, args, {
@@ -537,10 +539,12 @@ export class GuiHubService implements OnDestroy {
         const line = chunk.toString('utf8').trim()
         if (line) {
           this.log('warn', `[stderr] ${line}`)
-          if (
-            line.includes('winClipboardProc - xcb_connect') ||
-            line.includes('Using Composite redirection')
-          ) {
+          recentStderr.push(line.split(/\r?\n/).pop() || line)
+          if (recentStderr.length > 4) recentStderr.shift()
+          if (line.includes('winClipboardProc - xcb_connect') && line.includes('successfully opened')) {
+            clipboardConnected = true
+            stderrSignaledReady = true
+          } else if (line.includes('Using Composite redirection')) {
             stderrSignaledReady = true
           }
         }
@@ -590,17 +594,34 @@ export class GuiHubService implements OnDestroy {
       return false
     }
 
-    // Wait for VcXsrv to finish internal initialization (WGL + multiwindow + clipboard)
-    // before probing TCP so we never disturb early startup.
+    // Wait for VcXsrv to finish internal initialization before declaring ready.
+    // When clipboard is enabled, "winClipboardProc - xcb_connect () returned and successfully opened"
+    // directly proves VcXsrv's X11 TCP server is up without needing an intrusive TCP probe.
     const startTs = Date.now()
-    const deadline = startTs + 8000
+    const deadline = startTs + 15000
     let ready = false
+    let resolvedHost = '127.0.0.1'
     while (Date.now() < deadline) {
       if (exitedEarly) break
+      if (clipboardConnected && this.managedPid && this.isPidAlive(this.managedPid)) {
+        // Give VcXsrv 300ms to settle and confirm it did not immediately exit
+        await this.delay(300)
+        if (!exitedEarly) {
+          ready = true
+          break
+        }
+      }
       const elapsed = Date.now() - startTs
-      if (stderrSignaledReady || elapsed >= 1500) {
-        const probe = await probeTcpPort('127.0.0.1', port, 300)
-        if (probe && !exitedEarly) {
+      if (stderrSignaledReady || elapsed >= 1200) {
+        const ipv4Ok = await probeTcpPort('127.0.0.1', port, 800)
+        if (ipv4Ok && !exitedEarly) {
+          resolvedHost = '127.0.0.1'
+          ready = true
+          break
+        }
+        const ipv6Ok = await probeTcpPort('::1', port, 400)
+        if (ipv6Ok && !exitedEarly) {
+          resolvedHost = '::1'
           ready = true
           break
         }
@@ -609,9 +630,10 @@ export class GuiHubService implements OnDestroy {
     }
 
     if (!ready) {
+      const stderrHint = recentStderr.length > 0 ? ` | last stderr: ${recentStderr[recentStderr.length - 1]}` : ''
       const reason = exitedEarly
         ? earlyExitDetail
-        : `Port 127.0.0.1:${port} did not become ready within 8s.`
+        : `Port 127.0.0.1:${port} did not become ready within 15s.${stderrHint}`
       this.lastStartFailureAt = Date.now()
       this.state = 'error'
       this.lastError = reason
@@ -626,6 +648,8 @@ export class GuiHubService implements OnDestroy {
       return false
     }
 
+    const finalDisplayStr = `${resolvedHost === '::1' ? 'localhost' : '127.0.0.1'}:${displayNum}.0`
+    this.activeDisplay = finalDisplayStr
     this.lastStartFailureAt = 0
     this.state = 'running'
     this.startedAt = Date.now()
@@ -633,13 +657,13 @@ export class GuiHubService implements OnDestroy {
     this.writePidFile({
       pid: this.managedPid || 0,
       displayNumber: displayNum,
-      display: displayStr,
+      display: finalDisplayStr,
       binaryPath: located.binaryPath,
       startedAt: this.startedAt,
     })
-    this.syncTabbyDisplay(displayStr)
+    this.syncTabbyDisplay(finalDisplayStr)
     this.startHealthCheck()
-    this.log('info', `X Server is ready on ${displayStr} (TCP 127.0.0.1:${port}, PID ${this.managedPid}).`)
+    this.log('info', `X Server is ready on ${finalDisplayStr} (TCP ${resolvedHost}:${port}, PID ${this.managedPid}).`)
     this.emitChange()
 
     if (!silent) {
@@ -817,12 +841,33 @@ export class GuiHubService implements OnDestroy {
     }
   }
 
-  shouldEnableX11ForProfile(profileId?: string): boolean {
+  getProfileKey(profile: any): string {
+    if (!profile) return ''
+    if (profile.id && typeof profile.id === 'string') return profile.id
+    const host = profile.options?.host || ''
+    const user = profile.options?.user || ''
+    const port = profile.options?.port || 22
+    if (host) return `ssh:${user}@${host}:${port}`
+    return profile.name || ''
+  }
+
+  shouldEnableX11ForProfile(profileOrId?: any): boolean {
     const cfg = this.store
-    const policy: ProfileX11Policy = (profileId && cfg.profilePolicies[profileId]) || 'inherit'
+    const key = typeof profileOrId === 'string' ? profileOrId : this.getProfileKey(profileOrId)
+    const policy: ProfileX11Policy = (key && cfg.profilePolicies[key]) || 'inherit'
     if (policy === 'enabled') return true
     if (policy === 'disabled') return false
-    return cfg.autoEnableSshX11
+    if (cfg.autoEnableSshX11) return true
+    // Respect native Tabby profile X11 setting when policy is inherit
+    if (typeof profileOrId === 'object' && profileOrId?.options?.x11 === true) {
+      return true
+    }
+    return false
+  }
+
+  isX11EnabledForTab(tab: BaseTerminalTabComponent<any> | null): boolean {
+    if (!tab?.profile) return false
+    return this.shouldEnableX11ForProfile(tab.profile)
   }
 
   setProfilePolicy(profileId: string, policy: ProfileX11Policy): void {
@@ -835,7 +880,47 @@ export class GuiHubService implements OnDestroy {
     }
     // Reassign object reference so Tabby's ConfigProxy persists nested maps
     cfg.profilePolicies = next
+
+    // Also sync saved Tabby SSH profile options.x11 when explicitly enabled/disabled
+    const profiles = this.config?.store?.profiles
+    if (Array.isArray(profiles)) {
+      const target = profiles.find((p: any) => p?.type === 'ssh' && this.getProfileKey(p) === profileId)
+      if (target) {
+        if (!target.options) target.options = {}
+        if (policy === 'enabled') target.options.x11 = true
+        else if (policy === 'disabled') target.options.x11 = false
+      }
+    }
+
     this.save()
+  }
+
+  toggleX11ForTab(tab: BaseTerminalTabComponent<any>): boolean {
+    const profile = tab.profile
+    if (!profile) return false
+    const key = this.getProfileKey(profile)
+    const nextEnabled = !this.shouldEnableX11ForProfile(profile)
+    const displayName = profile.name || tab.title || key || 'SSH'
+
+    if (key) {
+      this.setProfilePolicy(key, nextEnabled ? 'enabled' : 'disabled')
+    }
+    if (!profile.options) profile.options = {}
+    profile.options.x11 = nextEnabled
+
+    if (nextEnabled) {
+      this.log('info', `Per-session X11 enabled for "${displayName}".`)
+      this.notifications.info(this.t('notifSessionEnabled', { name: displayName }))
+      if (this.store.startupMode !== 'manual') {
+        void this.ensureRunning(false)
+      }
+    } else {
+      this.log('info', `Per-session X11 disabled for "${displayName}".`)
+      this.notifications.notice(this.t('notifSessionDisabled', { name: displayName }))
+    }
+
+    this.emitChange()
+    return nextEnabled
   }
 
   applyX11ToAllSshProfiles(enabled: boolean): number {
@@ -862,7 +947,7 @@ export class GuiHubService implements OnDestroy {
     return profiles
       .filter((p: any) => p?.type === 'ssh')
       .map((p: any, idx: number) => ({
-        id: p.id || `ssh-idx-${idx}`,
+        id: this.getProfileKey(p) || `ssh-idx-${idx}`,
         name: p.name || p.options?.host || `SSH #${idx + 1}`,
         host: p.options?.host ? `${p.options?.user ? `${p.options.user}@` : ''}${p.options.host}` : '',
         x11: Boolean(p.options?.x11),
@@ -976,8 +1061,8 @@ export class GuiHubService implements OnDestroy {
     return isSsh ? term : null
   }
 
-  runRemoteDiagnostic(): boolean {
-    const term = this.getActiveSshTerminal()
+  runRemoteDiagnostic(targetTab?: BaseTerminalTabComponent<any> | null): boolean {
+    const term = targetTab || this.getActiveSshTerminal()
     if (!term) {
       this.notifications.error(this.t('notifNoSshTab'))
       return false
