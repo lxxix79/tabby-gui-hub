@@ -1,6 +1,6 @@
 {
   "name": "tabby-gui-hub",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "MobaXterm-style zero-admin X11 GUI forwarding hub for Tabby with managed portable VcXsrv auto start/stop, automatic SSH X11 wiring, diagnostics, and bilingual UI.",
   "main": "dist/index.js",
   "files": [

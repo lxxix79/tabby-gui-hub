@@ -23,6 +23,7 @@ import {
   inspectRuntime,
   removeManagedRuntime,
 } from './runtime-provisioner'
+import { tryPatchTabbySshModule } from './ssh-bridge-patch'
 import {
   GuiHubConfig,
   Language,
@@ -167,6 +168,9 @@ export class GuiHubService implements OnDestroy {
   init(): void {
     if (this.initialized) return
     this.initialized = true
+
+    // Hot-patch Tabby <= 1.0.238 unserialized SSHSession.setupSocketChannelEvents to prevent X11 disconnects
+    tryPatchTabbySshModule((level, msg) => this.log(level, msg))
 
     this.subs.add(
       this.hotkeys.hotkey$.subscribe((hotkey: string) => {

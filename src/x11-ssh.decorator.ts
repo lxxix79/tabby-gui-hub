@@ -2,6 +2,7 @@ import { Injectable } from '@angular/core'
 import { Subscription } from 'rxjs'
 import { NotificationsService } from 'tabby-core'
 import { BaseTerminalTabComponent, TerminalDecorator } from 'tabby-terminal'
+import { patchSshSessionPrototype, tryPatchTabbySshModule } from './ssh-bridge-patch'
 import { GuiHubService } from './xserver.service'
 
 interface DecoratedTabState {
@@ -36,6 +37,12 @@ export class GuiHubSshDecorator extends TerminalDecorator {
     tab.ngOnDestroy = () => {
       this.detach(tab)
       originalDestroy()
+    }
+
+    const logFn = (level: 'info' | 'warn' | 'error', msg: string) => this.guiHub.log(level, msg)
+    tryPatchTabbySshModule(logFn)
+    if ((tab as any).sshSession) {
+      patchSshSessionPrototype((tab as any).sshSession, logFn)
     }
 
     const profile = tab.profile
@@ -101,6 +108,9 @@ export class GuiHubSshDecorator extends TerminalDecorator {
     if (tab.sessionChanged$ && typeof tab.sessionChanged$.subscribe === 'function') {
       state.subs.push(
         tab.sessionChanged$.subscribe((session: any) => {
+          if ((tab as any).sshSession) {
+            patchSshSessionPrototype((tab as any).sshSession, logFn)
+          }
           bindSession(session)
         }),
       )
