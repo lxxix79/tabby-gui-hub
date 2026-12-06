@@ -4,7 +4,6 @@ import { NotificationsService } from 'tabby-core'
 import { SettingsTabProvider } from 'tabby-settings'
 import {
   DEFAULT_HTTPS_MIRRORS,
-  ProfileX11Policy,
   ProvisionProgress,
   RuntimeInfo,
   X11ProbeResult,
@@ -12,7 +11,23 @@ import {
 } from './types'
 import { GuiHubService } from './xserver.service'
 
-type SettingsSection = 'runtime' | 'server' | 'ssh' | 'diag'
+type SettingsSection = 'status' | 'runtime' | 'server' | 'ssh' | 'diag'
+
+interface SavedSshProfileItem {
+  id: string
+  name: string
+  host: string
+  groupId: string
+  groupName: string
+  x11: boolean
+}
+
+interface EnabledSessionItem {
+  id: string
+  name: string
+  host: string
+  groupName: string
+}
 
 function tryGetElectronDialog(): any {
   const candidates = ['@electron/remote', 'electron']
@@ -54,6 +69,9 @@ function tryGetElectronDialog(): any {
 
       <div class="gh-shell">
         <nav class="gh-nav">
+          <button type="button" class="gh-nav-btn" [class.active]="section === 'status'" (click)="section = 'status'">
+            <span>{{ hub.t('navStatus') }}</span>
+          </button>
           <button type="button" class="gh-nav-btn" [class.active]="section === 'runtime'" (click)="section = 'runtime'">
             <span>{{ hub.t('navRuntime') }}</span>
           </button>
@@ -62,7 +80,7 @@ function tryGetElectronDialog(): any {
           </button>
           <button type="button" class="gh-nav-btn" [class.active]="section === 'ssh'" (click)="section = 'ssh'; refreshProfiles()">
             <span>{{ hub.t('navSsh') }}</span>
-            <span class="gh-nav-badge" *ngIf="sshProfiles.length > 0">{{ sshProfiles.length }}</span>
+            <span class="gh-nav-badge" *ngIf="enabledSessions.length > 0">{{ enabledSessions.length }}</span>
           </button>
           <button type="button" class="gh-nav-btn" [class.active]="section === 'diag'" (click)="section = 'diag'">
             <span>{{ hub.t('navDiag') }}</span>
@@ -70,8 +88,8 @@ function tryGetElectronDialog(): any {
         </nav>
 
         <div class="gh-workspace">
-          <!-- SECTION 1: STATUS & PORTABLE RUNTIME -->
-          <ng-container *ngIf="section === 'runtime'">
+          <!-- SECTION 1: X SERVER STATUS -->
+          <ng-container *ngIf="section === 'status'">
             <div class="gh-card">
               <div class="gh-card-head">
                 <span class="gh-card-title">{{ hub.t('secStatus') }}</span>
@@ -79,7 +97,7 @@ function tryGetElectronDialog(): any {
                   <button
                     type="button"
                     class="gh-btn gh-btn-primary"
-                    [disabled]="busy || status.state === 'starting'"
+                    [disabled]="busy || hub.isProvisioning() || status.state === 'starting'"
                     *ngIf="status.state !== 'running' && status.state !== 'native'"
                     (click)="onStart()"
                   >{{ hub.t('btnStart') }}</button>
@@ -122,6 +140,20 @@ function tryGetElectronDialog(): any {
                 </div>
               </div>
 
+              <div class="gh-progress-wrap" style="margin-top: 12px; margin-bottom: 0;" *ngIf="activeProgress as prog">
+                <div class="gh-progress-bar">
+                  <div class="gh-progress-fill" [style.width.%]="prog.percent"></div>
+                </div>
+                <div class="gh-progress-text gh-mono">
+                  {{ prog.percent }}%<ng-container *ngIf="prog.source"> · {{ prog.source }}</ng-container> — {{ prog.detail }}
+                </div>
+              </div>
+
+              <div class="gh-runtime-banner" style="margin-top: 12px; margin-bottom: 0;" [class.ready]="runtime.installed">
+                <div class="gh-runtime-main">{{ runtimeSummary }}</div>
+                <div class="gh-runtime-path gh-mono" *ngIf="runtime.binaryPath">{{ runtime.binaryPath }}</div>
+              </div>
+
               <div class="gh-alert gh-alert-error" *ngIf="status.lastError">
                 {{ status.lastError }}
               </div>
@@ -130,7 +162,10 @@ function tryGetElectronDialog(): any {
                 {{ lastProbe.endpoint }} · {{ lastProbe.latencyMs }}ms · {{ lastProbe.detail }}
               </div>
             </div>
+          </ng-container>
 
+          <!-- SECTION 2: PORTABLE RUNTIME -->
+          <ng-container *ngIf="section === 'runtime'">
             <div class="gh-card">
               <div class="gh-card-head">
                 <span class="gh-card-title">{{ hub.t('secRuntime') }}</span>
@@ -313,7 +348,7 @@ function tryGetElectronDialog(): any {
             </div>
           </ng-container>
 
-          <!-- SECTION 2: X SERVER OPTIONS -->
+          <!-- SECTION 3: X SERVER OPTIONS -->
           <ng-container *ngIf="section === 'server'">
             <div class="gh-card">
               <div class="gh-card-head">
@@ -324,8 +359,8 @@ function tryGetElectronDialog(): any {
                 <div class="gh-field">
                   <label>{{ hub.t('lblStartupMode') }}</label>
                   <select class="gh-input" [(ngModel)]="hub.store.startupMode" (ngModelChange)="hub.save()">
-                    <option value="auto">{{ hub.t('optStartupAuto') }}</option>
                     <option value="on-demand">{{ hub.t('optStartupOnDemand') }}</option>
+                    <option value="auto">{{ hub.t('optStartupAuto') }}</option>
                     <option value="manual">{{ hub.t('optStartupManual') }}</option>
                   </select>
                 </div>
@@ -363,7 +398,7 @@ function tryGetElectronDialog(): any {
                 </div>
               </div>
 
-              <div class="gh-field" *ngIf="hub.store.windowMode === 'single'">
+              <div class="gh-field" style="margin-top: 10px;" *ngIf="hub.store.windowMode === 'single'">
                 <label>{{ hub.t('lblSingleSize') }}</label>
                 <input
                   class="gh-input gh-mono"
@@ -426,59 +461,9 @@ function tryGetElectronDialog(): any {
             </div>
           </ng-container>
 
-          <!-- SECTION 3: SSH AUTO-FORWARDING -->
+          <!-- SECTION 4: SELECT X11 SESSIONS -->
           <ng-container *ngIf="section === 'ssh'">
-            <div class="gh-card">
-              <div class="gh-card-head">
-                <span class="gh-card-title">{{ hub.t('secSshProfiles') }}</span>
-                <button type="button" class="gh-btn gh-btn-sm" (click)="refreshProfiles()">
-                  {{ hub.t('btnRefresh') }}
-                </button>
-              </div>
-
-              <div class="gh-alert gh-alert-ok" style="margin-top: 0; margin-bottom: 10px;">
-                {{ hub.t('lblPerSessionTip') }}
-              </div>
-
-              <div class="gh-field" style="margin-bottom: 10px;" *ngIf="sshProfiles.length > 0">
-                <input
-                  class="gh-input"
-                  [(ngModel)]="profileQuery"
-                  [placeholder]="hub.t('lblProfileSearchPh')"
-                />
-              </div>
-
-              <div class="gh-empty" *ngIf="filteredProfiles.length === 0">
-                {{ hub.t('emptyProfiles') }}
-              </div>
-
-              <div class="gh-profile-list" *ngIf="filteredProfiles.length > 0">
-                <div class="gh-profile-row" *ngFor="let p of filteredProfiles">
-                  <div class="gh-profile-meta">
-                    <div class="gh-profile-name">{{ p.name }}</div>
-                    <div class="gh-profile-host gh-mono" *ngIf="p.host">{{ p.host }}</div>
-                  </div>
-                  <div class="gh-seg gh-seg-sm">
-                    <button
-                      type="button"
-                      [class.active]="getPolicy(p.id) === 'inherit'"
-                      (click)="setPolicy(p.id, 'inherit')"
-                    >{{ hub.t('policyInherit') }}</button>
-                    <button
-                      type="button"
-                      [class.active]="getPolicy(p.id) === 'enabled'"
-                      (click)="setPolicy(p.id, 'enabled')"
-                    >{{ hub.t('policyEnabled') }}</button>
-                    <button
-                      type="button"
-                      [class.active]="getPolicy(p.id) === 'disabled'"
-                      (click)="setPolicy(p.id, 'disabled')"
-                    >{{ hub.t('policyDisabled') }}</button>
-                  </div>
-                </div>
-              </div>
-            </div>
-
+            <!-- Global policy card FIRST (disabled by default) -->
             <div class="gh-card">
               <div class="gh-card-head">
                 <span class="gh-card-title">{{ hub.t('secSshGlobal') }}</span>
@@ -498,19 +483,124 @@ function tryGetElectronDialog(): any {
                   <span>{{ hub.t('lblPassiveHints') }}</span>
                 </label>
               </div>
+            </div>
 
-              <div class="gh-actions" style="margin-top: 14px;">
-                <button type="button" class="gh-btn" (click)="onBatchSsh(true)">
-                  {{ hub.t('btnEnableAllSsh') }}
-                </button>
-                <button type="button" class="gh-btn" (click)="onBatchSsh(false)">
-                  {{ hub.t('btnDisableAllSsh') }}
-                </button>
+            <!-- Per-session selector card BELOW (active when global X11 is disabled) -->
+            <div class="gh-card">
+              <div class="gh-card-head">
+                <span class="gh-card-title">{{ hub.t('secSshProfiles') }}</span>
+                <div class="gh-actions">
+                  <button
+                    type="button"
+                    class="gh-btn gh-btn-sm gh-btn-danger-ghost"
+                    *ngIf="!hub.store.autoEnableSshX11 && enabledSessions.length > 0"
+                    (click)="onClearAllSessions()"
+                  >{{ hub.t('btnClearSessions') }}</button>
+                  <button type="button" class="gh-btn gh-btn-sm" (click)="refreshProfiles()">
+                    {{ hub.t('btnRefresh') }}
+                  </button>
+                </div>
               </div>
+
+              <div class="gh-alert gh-alert-warn" style="margin-top: 0;" *ngIf="hub.store.autoEnableSshX11">
+                {{ hub.t('lblGlobalActiveNotice') }}
+              </div>
+
+              <ng-container *ngIf="!hub.store.autoEnableSshX11">
+                <div class="gh-alert gh-alert-ok" style="margin-top: 0; margin-bottom: 12px;">
+                  {{ hub.t('lblPerSessionTip') }}
+                </div>
+
+                <!-- Cascading Group -> Session selector -->
+                <div class="gh-picker-grid">
+                  <div class="gh-field">
+                    <label>{{ hub.t('lblSelectGroup') }}</label>
+                    <select class="gh-input" [(ngModel)]="selectedGroupFilter" (ngModelChange)="onGroupFilterChanged()">
+                      <option value="__ALL__">{{ hub.t('lblAllGroups') }}</option>
+                      <option *ngFor="let g of availableGroups" [value]="g.key">{{ g.label }}</option>
+                    </select>
+                  </div>
+
+                  <div class="gh-field">
+                    <label>{{ hub.t('lblSelectSession') }}</label>
+                    <div class="gh-row-inline">
+                      <select class="gh-input" [(ngModel)]="selectedSessionId">
+                        <option value="">
+                          {{ availableSessionsInGroup.length > 0 ? hub.t('lblSelectSessionPh') : hub.t('lblNoMoreSessions') }}
+                        </option>
+                        <option *ngFor="let p of availableSessionsInGroup" [value]="p.id">
+                          {{ p.name }}<ng-container *ngIf="p.host"> ({{ p.host }})</ng-container>
+                        </option>
+                      </select>
+                      <button
+                        type="button"
+                        class="gh-btn gh-btn-primary"
+                        [disabled]="!selectedSessionId"
+                        (click)="onAddSelectedSession()"
+                      >+ {{ hub.t('btnAddSession') }}</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Quick Search to Add -->
+                <div class="gh-field" style="margin-top: 12px;">
+                  <label>{{ hub.t('lblQuickSearch') }}</label>
+                  <input
+                    class="gh-input"
+                    [(ngModel)]="profileQuery"
+                    [placeholder]="hub.t('lblProfileSearchPh')"
+                  />
+                </div>
+
+                <div class="gh-search-results" *ngIf="profileQuery.trim().length > 0">
+                  <div class="gh-empty" *ngIf="quickSearchMatches.length === 0">
+                    {{ hub.t('lblSearchNoMatch') }}
+                  </div>
+                  <div class="gh-profile-row" *ngFor="let p of quickSearchMatches">
+                    <div class="gh-profile-meta">
+                      <div class="gh-profile-name">
+                        <span class="gh-group-tag" *ngIf="p.groupName">{{ p.groupName }}</span>
+                        {{ p.name }}
+                      </div>
+                      <div class="gh-profile-host gh-mono" *ngIf="p.host">{{ p.host }}</div>
+                    </div>
+                    <button type="button" class="gh-btn gh-btn-sm gh-btn-primary" (click)="onEnableSessionById(p.id)">
+                      + {{ hub.t('btnAddSession') }}
+                    </button>
+                  </div>
+                </div>
+
+                <div class="gh-divider"></div>
+
+                <!-- Enabled Sessions List ONLY -->
+                <div class="gh-subhead">
+                  <span>{{ hub.t('secEnabledSessions') }}</span>
+                  <span class="gh-nav-badge">{{ enabledSessions.length }}</span>
+                </div>
+
+                <div class="gh-empty" *ngIf="enabledSessions.length === 0">
+                  {{ hub.t('lblEmptySelectedSessions') }}
+                </div>
+
+                <div class="gh-profile-list" *ngIf="enabledSessions.length > 0">
+                  <div class="gh-profile-row" *ngFor="let s of enabledSessions">
+                    <div class="gh-profile-meta">
+                      <div class="gh-profile-name">
+                        <span class="gh-group-tag" *ngIf="s.groupName">{{ s.groupName }}</span>
+                        {{ s.name }}
+                      </div>
+                      <div class="gh-profile-host gh-mono" *ngIf="s.host">{{ s.host }}</div>
+                    </div>
+                    <button type="button" class="gh-btn gh-btn-sm gh-btn-danger-ghost" (click)="onDisableSessionById(s.id)">
+                      {{ hub.t('btnRemoveSession') }}
+                    </button>
+                  </div>
+                </div>
+              </ng-container>
             </div>
           </ng-container>
 
-          <!-- SECTION 4: DIAGNOSTICS & LOGS -->
+          <!-- SECTION 5: DIAGNOSTICS & LOGS -->
           <ng-container *ngIf="section === 'diag'">
             <div class="gh-card">
               <div class="gh-card-head">
@@ -652,10 +742,6 @@ X11UseLocalhost yes
       color: #fff;
       opacity: 1;
     }
-    .gh-seg-sm button {
-      padding: 3px 8px;
-      font-size: 11px;
-    }
 
     .gh-shell {
       display: grid;
@@ -696,7 +782,7 @@ X11UseLocalhost yes
       font-size: 11px;
       padding: 1px 6px;
       border-radius: 999px;
-      background: rgba(255, 255, 255, 0.1);
+      background: rgba(255, 255, 255, 0.12);
     }
 
     .gh-workspace {
@@ -721,6 +807,14 @@ X11UseLocalhost yes
     .gh-card-title {
       font-size: 14px;
       font-weight: 600;
+    }
+    .gh-subhead {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 10px;
     }
     .gh-actions {
       display: flex;
@@ -811,14 +905,9 @@ X11UseLocalhost yes
     }
     .gh-runtime-verified {
       font-size: 11px;
-      opacity: 0.78;
+      opacity: 0.82;
       margin-top: 4px;
       color: #7ee787;
-    }
-    .gh-textarea {
-      resize: vertical;
-      min-height: 64px;
-      line-height: 1.45;
     }
 
     .gh-progress-wrap {
@@ -875,6 +964,15 @@ X11UseLocalhost yes
       gap: 12px;
       margin-top: 10px;
     }
+    .gh-picker-grid {
+      display: grid;
+      grid-template-columns: 200px 1fr;
+      gap: 10px;
+      align-items: end;
+    }
+    @media (max-width: 720px) {
+      .gh-picker-grid { grid-template-columns: 1fr; }
+    }
     .gh-field {
       display: flex;
       flex-direction: column;
@@ -889,10 +987,28 @@ X11UseLocalhost yes
       box-sizing: border-box;
       padding: 6px 10px;
       border-radius: 8px;
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      background: rgba(0, 0, 0, 0.24);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(0, 0, 0, 0.28);
       color: inherit;
       font-size: 12.5px;
+    }
+    /* High-contrast native select & dropdown options for dark themes on Windows Electron */
+    select.gh-input {
+      color-scheme: dark;
+      background-color: #1c2128;
+      color: #f0f6fc;
+      border-color: rgba(255, 255, 255, 0.2);
+      cursor: pointer;
+    }
+    select.gh-input option,
+    select.gh-input optgroup {
+      background-color: #1c2128;
+      color: #f0f6fc;
+    }
+    .gh-textarea {
+      resize: vertical;
+      min-height: 64px;
+      line-height: 1.45;
     }
     .gh-row-inline {
       display: flex;
@@ -913,7 +1029,7 @@ X11UseLocalhost yes
       display: flex;
       flex-direction: column;
       gap: 9px;
-      margin-top: 10px;
+      margin-top: 6px;
     }
     .gh-check {
       display: flex;
@@ -930,6 +1046,16 @@ X11UseLocalhost yes
     }
     .gh-guide p:last-child { margin-bottom: 0; }
 
+    .gh-search-results {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 8px;
+      padding: 8px;
+      border-radius: 9px;
+      background: rgba(0, 0, 0, 0.22);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
     .gh-profile-list {
       display: flex;
       flex-direction: column;
@@ -946,7 +1072,28 @@ X11UseLocalhost yes
       border: 1px solid rgba(255, 255, 255, 0.06);
       flex-wrap: wrap;
     }
-    .gh-profile-name { font-weight: 500; }
+    .gh-profile-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .gh-profile-name {
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .gh-group-tag {
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: rgba(88, 166, 255, 0.16);
+      border: 1px solid rgba(88, 166, 255, 0.32);
+      color: #a5d6ff;
+      font-weight: 400;
+    }
     .gh-profile-host { font-size: 11.5px; opacity: 0.68; }
 
     .gh-code {
@@ -986,10 +1133,13 @@ X11UseLocalhost yes
   `],
 })
 export class GuiHubSettingsTabComponent implements OnInit, OnDestroy {
-  section: SettingsSection = 'runtime'
+  section: SettingsSection = 'status'
   status!: XServerStatusSnapshot
   runtime!: RuntimeInfo
-  sshProfiles: Array<{ id: string; name: string; host: string; x11: boolean }> = []
+  sshProfiles: SavedSshProfileItem[] = []
+  enabledSessions: EnabledSessionItem[] = []
+  selectedGroupFilter = '__ALL__'
+  selectedSessionId = ''
   profileQuery = ''
   lastProbe: X11ProbeResult | null = null
   progress: ProvisionProgress | null = null
@@ -1026,14 +1176,88 @@ export class GuiHubSettingsTabComponent implements OnInit, OnDestroy {
 
   refreshProfiles(): void {
     this.sshProfiles = this.hub.getSavedSshProfiles()
+    this.enabledSessions = this.hub.getEnabledSessionEntries()
+    // Reset selectedSessionId if it was already enabled or disappeared
+    if (this.selectedSessionId && !this.availableSessionsInGroup.some(p => p.id === this.selectedSessionId)) {
+      this.selectedSessionId = ''
+    }
   }
 
-  get filteredProfiles(): Array<{ id: string; name: string; host: string; x11: boolean }> {
+  get availableGroups(): Array<{ key: string; label: string }> {
+    const map = new Map<string, string>()
+    let hasUngrouped = false
+    for (const p of this.sshProfiles) {
+      if (p.groupName) {
+        map.set(p.groupName, p.groupName)
+      } else {
+        hasUngrouped = true
+      }
+    }
+    const items = Array.from(map.entries())
+      .sort((a, b) => a[1].localeCompare(b[1]))
+      .map(([key, label]) => ({ key, label }))
+    if (hasUngrouped) {
+      items.push({ key: '__UNGROUPED__', label: this.hub.t('lblUngrouped') })
+    }
+    return items
+  }
+
+  private get enabledIdSet(): Set<string> {
+    return new Set(this.enabledSessions.map(s => s.id))
+  }
+
+  get availableSessionsInGroup(): SavedSshProfileItem[] {
+    const enabledSet = this.enabledIdSet
+    return this.sshProfiles.filter(p => {
+      if (enabledSet.has(p.id)) return false
+      if (this.selectedGroupFilter === '__ALL__') return true
+      if (this.selectedGroupFilter === '__UNGROUPED__') return !p.groupName
+      return p.groupName === this.selectedGroupFilter
+    })
+  }
+
+  get quickSearchMatches(): SavedSshProfileItem[] {
     const q = this.profileQuery.trim().toLowerCase()
-    if (!q) return this.sshProfiles
-    return this.sshProfiles.filter(p =>
-      p.name.toLowerCase().includes(q) || p.host.toLowerCase().includes(q),
-    )
+    if (!q) return []
+    const enabledSet = this.enabledIdSet
+    return this.sshProfiles
+      .filter(p => {
+        if (enabledSet.has(p.id)) return false
+        return (
+          p.name.toLowerCase().includes(q) ||
+          p.host.toLowerCase().includes(q) ||
+          p.groupName.toLowerCase().includes(q)
+        )
+      })
+      .slice(0, 8)
+  }
+
+  onGroupFilterChanged(): void {
+    this.selectedSessionId = ''
+  }
+
+  onAddSelectedSession(): void {
+    if (!this.selectedSessionId) return
+    this.onEnableSessionById(this.selectedSessionId)
+    this.selectedSessionId = ''
+  }
+
+  onEnableSessionById(profileId: string): void {
+    this.hub.setProfilePolicy(profileId, 'enabled')
+    this.refreshProfiles()
+    this.cdr.detectChanges()
+  }
+
+  onDisableSessionById(profileId: string): void {
+    this.hub.setProfilePolicy(profileId, 'disabled')
+    this.refreshProfiles()
+    this.cdr.detectChanges()
+  }
+
+  onClearAllSessions(): void {
+    this.hub.clearAllEnabledSessions()
+    this.refreshProfiles()
+    this.cdr.detectChanges()
   }
 
   get stateLabel(): string {
@@ -1088,7 +1312,7 @@ export class GuiHubSettingsTabComponent implements OnInit, OnDestroy {
     this.cdr.detectChanges()
     try {
       const ok = await this.hub.autoProvisionRuntime(false)
-      if (ok && !this.hub.isActive()) {
+      if (ok && !this.hub.isActive() && this.hub.store.startupMode === 'auto') {
         await this.hub.start(true)
       }
     } finally {
@@ -1183,7 +1407,6 @@ export class GuiHubSettingsTabComponent implements OnInit, OnDestroy {
       return null
     }
 
-    // HTML file input fallback (Electron exposes .path on File objects)
     return new Promise(resolve => {
       const input = document.createElement('input')
       input.type = 'file'
@@ -1307,20 +1530,6 @@ export class GuiHubSettingsTabComponent implements OnInit, OnDestroy {
   onRemoveManaged(): void {
     this.hub.cleanManagedRuntime()
     this.refreshAll()
-  }
-
-  onBatchSsh(enabled: boolean): void {
-    this.hub.applyX11ToAllSshProfiles(enabled)
-    this.refreshProfiles()
-  }
-
-  getPolicy(profileId: string): ProfileX11Policy {
-    return this.hub.store.profilePolicies[profileId] || 'inherit'
-  }
-
-  setPolicy(profileId: string, policy: ProfileX11Policy): void {
-    this.hub.setProfilePolicy(profileId, policy)
-    this.cdr.detectChanges()
   }
 
   copyLogs(): void {

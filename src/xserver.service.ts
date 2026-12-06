@@ -945,17 +945,80 @@ export class GuiHubService implements OnDestroy {
     return updated
   }
 
-  getSavedSshProfiles(): Array<{ id: string; name: string; host: string; x11: boolean }> {
+  getSavedSshProfiles(): Array<{ id: string; name: string; host: string; groupId: string; groupName: string; x11: boolean }> {
     const profiles = this.config?.store?.profiles
     if (!Array.isArray(profiles)) return []
+    const groups = Array.isArray(this.config?.store?.groups) ? this.config.store.groups : []
+    const groupMap = new Map<string, string>()
+    for (const g of groups) {
+      if (g?.id) {
+        groupMap.set(g.id, g.name || g.id)
+      }
+    }
     return profiles
       .filter((p: any) => p?.type === 'ssh')
-      .map((p: any, idx: number) => ({
-        id: this.getProfileKey(p) || `ssh-idx-${idx}`,
-        name: p.name || p.options?.host || `SSH #${idx + 1}`,
-        host: p.options?.host ? `${p.options?.user ? `${p.options.user}@` : ''}${p.options.host}` : '',
-        x11: Boolean(p.options?.x11),
-      }))
+      .map((p: any, idx: number) => {
+        const rawGroup = typeof p.group === 'string' ? p.group.trim() : ''
+        const groupName = rawGroup ? (groupMap.get(rawGroup) || rawGroup) : ''
+        return {
+          id: this.getProfileKey(p) || `ssh-idx-${idx}`,
+          name: p.name || p.options?.host || `SSH #${idx + 1}`,
+          host: p.options?.host ? `${p.options?.user ? `${p.options.user}@` : ''}${p.options.host}` : '',
+          groupId: rawGroup,
+          groupName,
+          x11: Boolean(p.options?.x11),
+        }
+      })
+  }
+
+  getEnabledSessionEntries(): Array<{ id: string; name: string; host: string; groupName: string }> {
+    const saved = this.getSavedSshProfiles()
+    const policies = this.store.profilePolicies || {}
+    const result: Array<{ id: string; name: string; host: string; groupName: string }> = []
+    const seen = new Set<string>()
+
+    for (const p of saved) {
+      const policy = policies[p.id]
+      const isEnabled = policy === 'enabled' || (policy !== 'disabled' && p.x11)
+      if (isEnabled) {
+        seen.add(p.id)
+        result.push({ id: p.id, name: p.name, host: p.host, groupName: p.groupName })
+      }
+    }
+
+    // Also include ad-hoc / non-saved sessions enabled via tab right-click or toolbar
+    for (const [id, policy] of Object.entries(policies)) {
+      if (policy === 'enabled' && !seen.has(id)) {
+        seen.add(id)
+        result.push({
+          id,
+          name: id.startsWith('ssh:') ? id.slice(4) : id,
+          host: '',
+          groupName: '',
+        })
+      }
+    }
+
+    return result
+  }
+
+  clearAllEnabledSessions(): void {
+    const cfg = this.store
+    const next: Record<string, ProfileX11Policy> = {}
+    for (const [id, pol] of Object.entries(cfg.profilePolicies || {})) {
+      if (pol === 'disabled') next[id] = 'disabled'
+    }
+    cfg.profilePolicies = next
+
+    const profiles = this.config?.store?.profiles
+    if (Array.isArray(profiles)) {
+      for (const p of profiles) {
+        if (p?.type === 'ssh' && p.options?.x11) {
+          p.options.x11 = false
+        }
+      }
+    }
+    this.save()
   }
 
   async probeCurrentEndpoint(): Promise<X11ProbeResult> {
