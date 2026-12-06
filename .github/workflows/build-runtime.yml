@@ -1,0 +1,115 @@
+name: Build Portable VcXsrv Runtime
+
+on:
+  workflow_dispatch:
+    inputs:
+      vcxsrv_version:
+        description: 'Optional upstream marchaesen/vcxsrv release tag (leave empty for latest)'
+        required: false
+        default: ''
+      release_tag:
+        description: 'GitHub Release tag to publish portable ZIP to'
+        required: false
+        default: 'runtime-vcxsrv-latest'
+
+permissions:
+  contents: write
+
+jobs:
+  build-runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install p7zip and zip
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y p7zip-full zip jq curl
+
+      - name: Resolve upstream marchaesen/vcxsrv release
+        id: upstream
+        run: |
+          VERSION_INPUT="${{ github.event.inputs.vcxsrv_version }}"
+          if [ -n "$VERSION_INPUT" ]; then
+            API_URL="https://api.github.com/repos/marchaesen/vcxsrv/releases/tags/${VERSION_INPUT}"
+          else
+            API_URL="https://api.github.com/repos/marchaesen/vcxsrv/releases/latest"
+          fi
+
+          curl -fsSL "$API_URL" -o release.json
+          TAG="$(jq -r '.tag_name' release.json)"
+          ASSET_URL="$(jq -r '.assets[] | select(.name | test("^vcxsrv-64\\.[0-9.]+\\.installer\\.exe$")) | .browser_download_url' release.json | head -n1)"
+          ASSET_NAME="$(jq -r '.assets[] | select(.name | test("^vcxsrv-64\\.[0-9.]+\\.installer\\.exe$")) | .name' release.json | head -n1)"
+
+          if [ -z "$ASSET_URL" ] || [ "$ASSET_URL" = "null" ]; then
+            echo "Failed to locate vcxsrv-64.*.installer.exe in upstream release ${TAG}"
+            exit 1
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "asset_url=${ASSET_URL}" >> "$GITHUB_OUTPUT"
+          echo "asset_name=${ASSET_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Download & unpack official VcXsrv installer without running it
+        run: |
+          mkdir -p work/extracted work/out
+          curl -fSL "${{ steps.upstream.outputs.asset_url }}" -o "work/${{ steps.upstream.outputs.asset_name }}"
+          UPSTREAM_SHA="$(sha256sum "work/${{ steps.upstream.outputs.asset_name }}" | awk '{print $1}')"
+          echo "UPSTREAM_SHA=${UPSTREAM_SHA}" >> "$GITHUB_ENV"
+
+          7z x -y -owork/extracted "work/${{ steps.upstream.outputs.asset_name }}"
+          rm -rf 'work/extracted/$PLUGINSDIR' 'work/extracted/Uninstall.exe' work/extracted/uninstall.exe
+
+          if [ ! -f "work/extracted/vcxsrv.exe" ]; then
+            echo "Error: vcxsrv.exe not found after unpacking installer"
+            ls -la work/extracted
+            exit 1
+          fi
+
+          (cd work/extracted && zip -9 -r ../out/vcxsrv-portable-win64.zip .)
+
+          ZIP_SHA="$(sha256sum work/out/vcxsrv-portable-win64.zip | awk '{print $1}')"
+          ZIP_SIZE="$(stat -c%s work/out/vcxsrv-portable-win64.zip)"
+          BUILT_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+
+          printf '%s  vcxsrv-portable-win64.zip\n' "$ZIP_SHA" > work/out/SHA256SUMS.txt
+          cat > work/out/manifest.json <<EOF
+          {
+            "version": "${{ steps.upstream.outputs.tag }}",
+            "asset": "vcxsrv-portable-win64.zip",
+            "sha256": "${ZIP_SHA}",
+            "size": ${ZIP_SIZE},
+            "upstreamRepo": "marchaesen/vcxsrv",
+            "upstreamAsset": "${{ steps.upstream.outputs.asset_name }}",
+            "upstreamSha256": "${UPSTREAM_SHA}",
+            "builtAt": "${BUILT_AT}"
+          }
+          EOF
+
+          cat work/out/manifest.json
+          echo "ZIP_SHA=${ZIP_SHA}" >> "$GITHUB_ENV"
+
+      - name: Publish portable ZIP and manifest to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RELEASE_TAG="${{ github.event.inputs.release_tag || 'runtime-vcxsrv-latest' }}"
+          NOTES="Portable VcXsrv ${{ steps.upstream.outputs.tag }} repacked from official \`marchaesen/vcxsrv\` without installer execution.
+
+          - Asset: \`vcxsrv-portable-win64.zip\`
+          - SHA-256: \`${ZIP_SHA}\`
+          - Upstream: \`${{ steps.upstream.outputs.asset_name }}\` (\`${UPSTREAM_SHA}\`)"
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              work/out/vcxsrv-portable-win64.zip \
+              work/out/manifest.json \
+              work/out/SHA256SUMS.txt \
+              --clobber
+            gh release edit "$RELEASE_TAG" --notes "$NOTES"
+          else
+            gh release create "$RELEASE_TAG" \
+              work/out/vcxsrv-portable-win64.zip \
+              work/out/manifest.json \
+              work/out/SHA256SUMS.txt \
+              --title "Portable VcXsrv Runtime (${{ steps.upstream.outputs.tag }})" \
+              --notes "$NOTES"
+          fi

@@ -1,0 +1,25 @@
+# Dependencies & build output
+node_modules/
+dist/
+*.tgz
+*.log
+
+# Environment & credentials (STRICTLY NEVER COMMIT)
+.env
+.env.*
+!.env.example
+.npmrc
+*.pem
+*.key
+
+# Local portable runtime binaries / test caches
+runtime-cache/
+vcxsrv/
+*.exe
+*.dll
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

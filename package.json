@@ -1,0 +1,66 @@
+{
+  "name": "tabby-gui-hub",
+  "version": "1.0.0",
+  "description": "MobaXterm-style zero-admin X11 GUI forwarding hub for Tabby with managed portable VcXsrv auto start/stop, automatic SSH X11 wiring, diagnostics, and bilingual UI.",
+  "main": "dist/index.js",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "tabby-plugin",
+    "tabby",
+    "terminal",
+    "ssh",
+    "x11",
+    "xserver",
+    "vcxsrv",
+    "mobaxterm",
+    "gui-hub",
+    "x11-forwarding"
+  ],
+  "author": "lxxix",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lxxix79/tabby-gui-hub.git"
+  },
+  "homepage": "https://github.com/lxxix79/tabby-gui-hub#readme",
+  "bugs": {
+    "url": "https://github.com/lxxix79/tabby-gui-hub/issues"
+  },
+  "guiHubRuntime": {
+    "repo": "lxxix79/tabby-gui-hub",
+    "tag": "runtime-vcxsrv-latest",
+    "asset": "vcxsrv-portable-win64.zip",
+    "manifest": "manifest.json",
+    "sha256": ""
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "apply:env": "node scripts/apply-env.mjs",
+    "reset:env": "node scripts/apply-env.mjs --reset",
+    "check:secrets": "node scripts/check-secrets.mjs",
+    "setup:hooks": "git config core.hooksPath .githooks",
+    "sync:gh-secret": "node scripts/sync-github-secret.mjs",
+    "publish:local": "node scripts/publish-local.mjs",
+    "deploy": "npm run build && node scripts/deploy.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "webpack --mode production",
+    "watch": "webpack --mode development --watch",
+    "prepublishOnly": "npm run check:secrets && npm run typecheck && npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "ts-loader": "^9.5.1",
+    "typescript": "^5.3.3",
+    "webpack": "^5.90.0",
+    "webpack-cli": "^5.1.4"
+  }
+}

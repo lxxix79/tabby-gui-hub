@@ -1,0 +1,217 @@
+name: Publish to npm & GitHub
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      refresh_runtime:
+        description: 'Force rebuild portable VcXsrv runtime ZIP from latest upstream release'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Secret leak & release metadata check
+        run: node scripts/check-secrets.mjs --release
+
+      - name: Verify tag matches package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "Error: Git tag ($TAG_VERSION) does not match package.json version ($PKG_VERSION)"
+            exit 1
+          fi
+
+      - name: Ensure portable VcXsrv runtime Release exists (auto-build if missing)
+        id: runtime
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REFRESH_RUNTIME: ${{ github.event.inputs.refresh_runtime || 'false' }}
+        run: |
+          RELEASE_TAG="runtime-vcxsrv-latest"
+          NEED_BUILD="false"
+
+          if [ "$REFRESH_RUNTIME" = "true" ]; then
+            NEED_BUILD="true"
+          elif ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            NEED_BUILD="true"
+          else
+            mkdir -p /tmp/gui-hub-rt
+            if gh release download "$RELEASE_TAG" -p manifest.json -D /tmp/gui-hub-rt --clobber >/dev/null 2>&1; then
+              EXISTING_SHA="$(jq -r '.sha256 // empty' /tmp/gui-hub-rt/manifest.json)"
+              if [ -z "$EXISTING_SHA" ]; then
+                NEED_BUILD="true"
+              else
+                echo "Reusing existing portable VcXsrv runtime ($RELEASE_TAG, sha256=${EXISTING_SHA})"
+                echo "sha256=${EXISTING_SHA}" >> "$GITHUB_OUTPUT"
+              fi
+            else
+              NEED_BUILD="true"
+            fi
+          fi
+
+          if [ "$NEED_BUILD" = "true" ]; then
+            echo "Building portable VcXsrv runtime automatically from official marchaesen/vcxsrv..."
+            sudo apt-get update
+            sudo apt-get install -y p7zip-full zip jq curl
+
+            mkdir -p /tmp/vcxsrv-build/extracted /tmp/vcxsrv-build/out
+            curl -fsSL "https://api.github.com/repos/marchaesen/vcxsrv/releases/latest" -o /tmp/vcxsrv-build/release.json
+            UP_TAG="$(jq -r '.tag_name' /tmp/vcxsrv-build/release.json)"
+            UP_URL="$(jq -r '.assets[] | select(.name | test("^vcxsrv-64\\.[0-9.]+\\.installer\\.exe$")) | .browser_download_url' /tmp/vcxsrv-build/release.json | head -n1)"
+            UP_NAME="$(jq -r '.assets[] | select(.name | test("^vcxsrv-64\\.[0-9.]+\\.installer\\.exe$")) | .name' /tmp/vcxsrv-build/release.json | head -n1)"
+
+            if [ -z "$UP_URL" ] || [ "$UP_URL" = "null" ]; then
+              echo "Failed to locate upstream vcxsrv-64 installer in marchaesen/vcxsrv"
+              exit 1
+            fi
+
+            curl -fSL "$UP_URL" -o "/tmp/vcxsrv-build/${UP_NAME}"
+            UP_SHA="$(sha256sum "/tmp/vcxsrv-build/${UP_NAME}" | awk '{print $1}')"
+
+            7z x -y -o/tmp/vcxsrv-build/extracted "/tmp/vcxsrv-build/${UP_NAME}"
+            rm -rf '/tmp/vcxsrv-build/extracted/$PLUGINSDIR' '/tmp/vcxsrv-build/extracted/Uninstall.exe' /tmp/vcxsrv-build/extracted/uninstall.exe
+
+            if [ ! -f "/tmp/vcxsrv-build/extracted/vcxsrv.exe" ]; then
+              echo "Error: vcxsrv.exe not found after unpacking"
+              exit 1
+            fi
+
+            (cd /tmp/vcxsrv-build/extracted && zip -9 -r ../out/vcxsrv-portable-win64.zip .)
+            ZIP_SHA="$(sha256sum /tmp/vcxsrv-build/out/vcxsrv-portable-win64.zip | awk '{print $1}')"
+            ZIP_SIZE="$(stat -c%s /tmp/vcxsrv-build/out/vcxsrv-portable-win64.zip)"
+            BUILT_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+
+            printf '%s  vcxsrv-portable-win64.zip\n' "$ZIP_SHA" > /tmp/vcxsrv-build/out/SHA256SUMS.txt
+            cat > /tmp/vcxsrv-build/out/manifest.json <<EOF
+          {
+            "version": "${UP_TAG}",
+            "asset": "vcxsrv-portable-win64.zip",
+            "sha256": "${ZIP_SHA}",
+            "size": ${ZIP_SIZE},
+            "upstreamRepo": "marchaesen/vcxsrv",
+            "upstreamAsset": "${UP_NAME}",
+            "upstreamSha256": "${UP_SHA}",
+            "builtAt": "${BUILT_AT}"
+          }
+          EOF
+
+            NOTES="Auto-built portable VcXsrv ${UP_TAG} unpacked from official \`marchaesen/vcxsrv\` without installer execution.
+
+          - Asset: \`vcxsrv-portable-win64.zip\`
+          - SHA-256: \`${ZIP_SHA}\`
+          - Upstream: \`${UP_NAME}\` (\`${UP_SHA}\`)"
+
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              gh release upload "$RELEASE_TAG" \
+                /tmp/vcxsrv-build/out/vcxsrv-portable-win64.zip \
+                /tmp/vcxsrv-build/out/manifest.json \
+                /tmp/vcxsrv-build/out/SHA256SUMS.txt \
+                --clobber
+              gh release edit "$RELEASE_TAG" --notes "$NOTES"
+            else
+              gh release create "$RELEASE_TAG" \
+                /tmp/vcxsrv-build/out/vcxsrv-portable-win64.zip \
+                /tmp/vcxsrv-build/out/manifest.json \
+                /tmp/vcxsrv-build/out/SHA256SUMS.txt \
+                --title "Portable VcXsrv Runtime (${UP_TAG})" \
+                --notes "$NOTES"
+            fi
+
+            echo "sha256=${ZIP_SHA}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Pin verified runtime SHA-256 into package.json for npm artifact
+        env:
+          RUNTIME_SHA256: ${{ steps.runtime.outputs.sha256 }}
+          GH_REPO_FULL: ${{ github.repository }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            pkg.guiHubRuntime = {
+              repo: process.env.GH_REPO_FULL || pkg.guiHubRuntime?.repo || "",
+              tag: pkg.guiHubRuntime?.tag || "runtime-vcxsrv-latest",
+              asset: pkg.guiHubRuntime?.asset || "vcxsrv-portable-win64.zip",
+              manifest: pkg.guiHubRuntime?.manifest || "manifest.json",
+              sha256: (process.env.RUNTIME_SHA256 || "").trim().toLowerCase(),
+            };
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n", "utf8");
+            console.log("Pinned guiHubRuntime:", pkg.guiHubRuntime);
+          '
+
+      - name: Ensure npm >= 11.5.1 (for OIDC Trusted Publishing)
+        run: npm install -g npm@latest
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Typecheck & Build
+        run: |
+          npm run typecheck
+          npm run build
+
+      - name: Publish to npm
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          IS_PRIVATE_REPO: ${{ github.event.repository.private }}
+        run: |
+          PKG_NAME="$(node -p "require('./package.json').name")"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          PUBLISHED="$(npm view "${PKG_NAME}@${PKG_VERSION}" version 2>/dev/null || true)"
+          if [ "$PUBLISHED" = "$PKG_VERSION" ]; then
+            echo "${PKG_NAME}@${PKG_VERSION} is already published on npm. Skipping."
+            exit 0
+          fi
+
+          PROVENANCE_FLAG=""
+          if [ "$IS_PRIVATE_REPO" = "false" ]; then
+            PROVENANCE_FLAG="--provenance"
+          fi
+
+          if [ -n "$NPM_TOKEN" ]; then
+            TMP_NPMRC="$(mktemp)"
+            chmod 600 "$TMP_NPMRC"
+            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$TMP_NPMRC"
+            trap 'rm -f "$TMP_NPMRC"' EXIT
+            npm publish $PROVENANCE_FLAG --access public --userconfig "$TMP_NPMRC"
+          else
+            npm publish $PROVENANCE_FLAG --access public
+          fi
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            echo "GitHub Release ${GITHUB_REF_NAME} already exists. Skipping."
+          else
+            gh release create "${GITHUB_REF_NAME}" \
+              --title "${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi
