@@ -201,6 +201,11 @@ export function buildXServerArgs(cfg: GuiHubConfig, displayNumber: number, binar
     args.push('-notrayicon')
   }
 
+  // Prevent X server reset when the last client (or a TCP probe) disconnects,
+  // which otherwise causes VcXsrv multiwindow + WGL to crash with
+  // "winMultiWindowXMsgProc - another window manager is running. Exiting."
+  args.push('-noreset')
+
   // Prevent annoying modal popup if another instance briefly holds the display
   args.push('-silent-dup-error')
 

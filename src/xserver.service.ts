@@ -84,6 +84,7 @@ export class GuiHubService implements OnDestroy {
   private subs = new Subscription()
   private healthTimer: ReturnType<typeof setInterval> | null = null
   private startPromise: Promise<boolean> | null = null
+  private lastStartFailureAt = 0
   private initialized = false
   private shuttingDown = false
   private beforeUnloadHandler: (() => void) | null = null
@@ -404,6 +405,9 @@ export class GuiHubService implements OnDestroy {
 
   async ensureRunning(silent = true): Promise<boolean> {
     if (this.isActive()) return true
+    if (silent && this.lastStartFailureAt > 0 && Date.now() - this.lastStartFailureAt < 15000) {
+      return false
+    }
     return this.start(silent)
   }
 
@@ -512,6 +516,7 @@ export class GuiHubService implements OnDestroy {
 
     let exitedEarly = false
     let earlyExitDetail = ''
+    let stderrSignaledReady = false
 
     try {
       const child = spawn(located.binaryPath, args, {
@@ -530,7 +535,15 @@ export class GuiHubService implements OnDestroy {
 
       child.stderr?.on('data', (chunk: Buffer) => {
         const line = chunk.toString('utf8').trim()
-        if (line) this.log('warn', `[stderr] ${line}`)
+        if (line) {
+          this.log('warn', `[stderr] ${line}`)
+          if (
+            line.includes('winClipboardProc - xcb_connect') ||
+            line.includes('Using Composite redirection')
+          ) {
+            stderrSignaledReady = true
+          }
+        }
       })
 
       child.once('error', (err: any) => {
@@ -577,23 +590,29 @@ export class GuiHubService implements OnDestroy {
       return false
     }
 
-    // Wait up to 6 seconds for X11 TCP port to become ready
-    const deadline = Date.now() + 6000
+    // Wait for VcXsrv to finish internal initialization (WGL + multiwindow + clipboard)
+    // before probing TCP so we never disturb early startup.
+    const startTs = Date.now()
+    const deadline = startTs + 8000
     let ready = false
     while (Date.now() < deadline) {
       if (exitedEarly) break
-      const probe = await probeTcpPort('127.0.0.1', port, 250)
-      if (probe) {
-        ready = true
-        break
+      const elapsed = Date.now() - startTs
+      if (stderrSignaledReady || elapsed >= 1500) {
+        const probe = await probeTcpPort('127.0.0.1', port, 300)
+        if (probe && !exitedEarly) {
+          ready = true
+          break
+        }
       }
-      await this.delay(200)
+      await this.delay(250)
     }
 
     if (!ready) {
       const reason = exitedEarly
         ? earlyExitDetail
-        : `Port 127.0.0.1:${port} did not become ready within 6s.`
+        : `Port 127.0.0.1:${port} did not become ready within 8s.`
+      this.lastStartFailureAt = Date.now()
       this.state = 'error'
       this.lastError = reason
       this.log('error', `X Server startup failed: ${reason}`)
@@ -607,6 +626,7 @@ export class GuiHubService implements OnDestroy {
       return false
     }
 
+    this.lastStartFailureAt = 0
     this.state = 'running'
     this.startedAt = Date.now()
     this.lastError = null
@@ -643,7 +663,7 @@ export class GuiHubService implements OnDestroy {
       }
     }
 
-    if (wasManaged && pidToKill) {
+    if (wasManaged && pidToKill && this.isPidAlive(pidToKill)) {
       this.forceKillPid(pidToKill)
     }
 
@@ -748,10 +768,12 @@ export class GuiHubService implements OnDestroy {
   }
 
   private async runHealthTick(): Promise<void> {
-    if (this.state === 'running' && this.activePort) {
-      const ok = await probeTcpPort('127.0.0.1', this.activePort, 500)
-      if (!ok) {
-        this.log('warn', `Managed X Server port 127.0.0.1:${this.activePort} is no longer responding.`)
+    if (this.state === 'running') {
+      // Use pure OS PID liveness check instead of opening/closing TCP sockets every 15s,
+      // avoiding any unnecessary X11 client churn on VcXsrv.
+      const alive = this.managedPid ? this.isPidAlive(this.managedPid) : Boolean(this.child)
+      if (!alive) {
+        this.log('warn', `Managed X Server (PID ${this.managedPid || 'unknown'}) is no longer running.`)
         this.state = 'stopped'
         this.managedPid = null
         this.managedByPlugin = false
