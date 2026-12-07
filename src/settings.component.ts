@@ -22,6 +22,12 @@ interface SavedSshProfileItem {
   x11: boolean
 }
 
+interface GroupOptionItem {
+  key: string
+  label: string
+  count: number
+}
+
 interface EnabledSessionItem {
   id: string
   name: string
@@ -511,30 +517,42 @@ function tryGetElectronDialog(): any {
                   {{ hub.t('lblPerSessionTip') }}
                 </div>
 
-                <!-- Cascading Group -> Session selector -->
-                <div class="gh-picker-grid">
+                <!-- Cascading Group -> Session selector (stacked vertically for full width) -->
+                <div class="gh-picker-stack">
                   <div class="gh-field">
                     <label>{{ hub.t('lblSelectGroup') }}</label>
-                    <select class="gh-input" [(ngModel)]="selectedGroupFilter" (ngModelChange)="onGroupFilterChanged()">
-                      <option value="__ALL__">{{ hub.t('lblAllGroups') }}</option>
-                      <option *ngFor="let g of availableGroups" [value]="g.key">{{ g.label }}</option>
+                    <select
+                      class="gh-input gh-select"
+                      [ngModel]="selectedGroupFilter"
+                      (ngModelChange)="onGroupFilterChanged($event)"
+                    >
+                      <option value="__ALL__">{{ hub.t('lblAllGroups') }} ({{ totalAvailableCount }})</option>
+                      <option
+                        *ngFor="let g of groupOptions; trackBy: trackByGroup"
+                        [value]="g.key"
+                      >{{ g.label }} ({{ g.count }})</option>
                     </select>
                   </div>
 
                   <div class="gh-field">
                     <label>{{ hub.t('lblSelectSession') }}</label>
                     <div class="gh-row-inline">
-                      <select class="gh-input" [(ngModel)]="selectedSessionId">
+                      <select
+                        class="gh-input gh-select gh-select-grow"
+                        [ngModel]="selectedSessionId"
+                        (ngModelChange)="onSessionSelectionChanged($event)"
+                      >
                         <option value="">
-                          {{ availableSessionsInGroup.length > 0 ? hub.t('lblSelectSessionPh') : hub.t('lblNoMoreSessions') }}
+                          {{ filteredSessionOptions.length > 0 ? hub.t('lblSelectSessionPh') : hub.t('lblNoMoreSessions') }}
                         </option>
-                        <option *ngFor="let p of availableSessionsInGroup" [value]="p.id">
-                          {{ p.name }}<ng-container *ngIf="p.host"> ({{ p.host }})</ng-container>
-                        </option>
+                        <option
+                          *ngFor="let p of filteredSessionOptions; trackBy: trackByProfile"
+                          [value]="p.id"
+                        >{{ formatSessionOptionLabel(p) }}</option>
                       </select>
                       <button
                         type="button"
-                        class="gh-btn gh-btn-primary"
+                        class="gh-btn gh-btn-primary gh-btn-shrink-0"
                         [disabled]="!selectedSessionId"
                         (click)="onAddSelectedSession()"
                       >+ {{ hub.t('btnAddSession') }}</button>
@@ -556,7 +574,7 @@ function tryGetElectronDialog(): any {
                   <div class="gh-empty" *ngIf="quickSearchMatches.length === 0">
                     {{ hub.t('lblSearchNoMatch') }}
                   </div>
-                  <div class="gh-profile-row" *ngFor="let p of quickSearchMatches">
+                  <div class="gh-profile-row" *ngFor="let p of quickSearchMatches; trackBy: trackByProfile">
                     <div class="gh-profile-meta">
                       <div class="gh-profile-name">
                         <span class="gh-group-tag" *ngIf="p.groupName">{{ p.groupName }}</span>
@@ -583,7 +601,7 @@ function tryGetElectronDialog(): any {
                 </div>
 
                 <div class="gh-profile-list" *ngIf="enabledSessions.length > 0">
-                  <div class="gh-profile-row" *ngFor="let s of enabledSessions">
+                  <div class="gh-profile-row" *ngFor="let s of enabledSessions; trackBy: trackByEnabled">
                     <div class="gh-profile-meta">
                       <div class="gh-profile-name">
                         <span class="gh-group-tag" *ngIf="s.groupName">{{ s.groupName }}</span>
@@ -964,19 +982,16 @@ X11UseLocalhost yes
       gap: 12px;
       margin-top: 10px;
     }
-    .gh-picker-grid {
-      display: grid;
-      grid-template-columns: 200px 1fr;
+    .gh-picker-stack {
+      display: flex;
+      flex-direction: column;
       gap: 10px;
-      align-items: end;
-    }
-    @media (max-width: 720px) {
-      .gh-picker-grid { grid-template-columns: 1fr; }
     }
     .gh-field {
       display: flex;
       flex-direction: column;
       gap: 5px;
+      min-width: 0;
     }
     .gh-field label {
       font-size: 12px;
@@ -984,6 +999,7 @@ X11UseLocalhost yes
     }
     .gh-input {
       width: 100%;
+      min-width: 0;
       box-sizing: border-box;
       padding: 6px 10px;
       border-radius: 8px;
@@ -999,11 +1015,21 @@ X11UseLocalhost yes
       color: #f0f6fc;
       border-color: rgba(255, 255, 255, 0.2);
       cursor: pointer;
+      height: 34px;
+      line-height: 1.4;
+      text-overflow: ellipsis;
     }
     select.gh-input option,
     select.gh-input optgroup {
       background-color: #1c2128;
       color: #f0f6fc;
+    }
+    .gh-select-grow {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+    .gh-btn-shrink-0 {
+      flex: 0 0 auto;
     }
     .gh-textarea {
       resize: vertical;
@@ -1014,6 +1040,7 @@ X11UseLocalhost yes
       display: flex;
       gap: 8px;
       align-items: center;
+      min-width: 0;
     }
     .gh-hint {
       font-size: 11.5px;
@@ -1138,6 +1165,9 @@ export class GuiHubSettingsTabComponent implements OnInit, OnDestroy {
   runtime!: RuntimeInfo
   sshProfiles: SavedSshProfileItem[] = []
   enabledSessions: EnabledSessionItem[] = []
+  groupOptions: GroupOptionItem[] = []
+  filteredSessionOptions: SavedSshProfileItem[] = []
+  totalAvailableCount = 0
   selectedGroupFilter = '__ALL__'
   selectedSessionId = ''
   profileQuery = ''
@@ -1177,49 +1207,87 @@ export class GuiHubSettingsTabComponent implements OnInit, OnDestroy {
   refreshProfiles(): void {
     this.sshProfiles = this.hub.getSavedSshProfiles()
     this.enabledSessions = this.hub.getEnabledSessionEntries()
-    // Reset selectedSessionId if it was already enabled or disappeared
-    if (this.selectedSessionId && !this.availableSessionsInGroup.some(p => p.id === this.selectedSessionId)) {
+    this.rebuildPickerOptions()
+  }
+
+  private rebuildPickerOptions(): void {
+    const enabledSet = new Set(this.enabledSessions.map(s => s.id))
+    const unselected = this.sshProfiles.filter(p => !enabledSet.has(p.id))
+    this.totalAvailableCount = unselected.length
+
+    const groupCounts = new Map<string, number>()
+    let hasAnyUngrouped = false
+    let ungroupedAvailable = 0
+
+    for (const p of this.sshProfiles) {
+      const isAvail = !enabledSet.has(p.id)
+      if (p.groupName) {
+        groupCounts.set(p.groupName, (groupCounts.get(p.groupName) || 0) + (isAvail ? 1 : 0))
+      } else {
+        hasAnyUngrouped = true
+        if (isAvail) ungroupedAvailable++
+      }
+    }
+
+    const nextGroups: GroupOptionItem[] = Array.from(groupCounts.entries())
+      .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true, sensitivity: 'base' }))
+      .map(([key, count]) => ({ key, label: key, count }))
+
+    if (hasAnyUngrouped) {
+      nextGroups.push({
+        key: '__UNGROUPED__',
+        label: this.hub.t('lblUngrouped'),
+        count: ungroupedAvailable,
+      })
+    }
+
+    this.groupOptions = nextGroups
+
+    if (
+      this.selectedGroupFilter !== '__ALL__' &&
+      !this.groupOptions.some(g => g.key === this.selectedGroupFilter)
+    ) {
+      this.selectedGroupFilter = '__ALL__'
+    }
+
+    this.filteredSessionOptions = unselected
+      .filter(p => {
+        if (this.selectedGroupFilter === '__ALL__') return true
+        if (this.selectedGroupFilter === '__UNGROUPED__') return !p.groupName
+        return p.groupName === this.selectedGroupFilter
+      })
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }))
+
+    if (
+      this.selectedSessionId &&
+      !this.filteredSessionOptions.some(p => p.id === this.selectedSessionId)
+    ) {
       this.selectedSessionId = ''
     }
   }
 
-  get availableGroups(): Array<{ key: string; label: string }> {
-    const map = new Map<string, string>()
-    let hasUngrouped = false
-    for (const p of this.sshProfiles) {
-      if (p.groupName) {
-        map.set(p.groupName, p.groupName)
-      } else {
-        hasUngrouped = true
-      }
-    }
-    const items = Array.from(map.entries())
-      .sort((a, b) => a[1].localeCompare(b[1]))
-      .map(([key, label]) => ({ key, label }))
-    if (hasUngrouped) {
-      items.push({ key: '__UNGROUPED__', label: this.hub.t('lblUngrouped') })
-    }
-    return items
+  trackByGroup(_index: number, item: GroupOptionItem): string {
+    return item.key
   }
 
-  private get enabledIdSet(): Set<string> {
-    return new Set(this.enabledSessions.map(s => s.id))
+  trackByProfile(_index: number, item: SavedSshProfileItem): string {
+    return item.id
   }
 
-  get availableSessionsInGroup(): SavedSshProfileItem[] {
-    const enabledSet = this.enabledIdSet
-    return this.sshProfiles.filter(p => {
-      if (enabledSet.has(p.id)) return false
-      if (this.selectedGroupFilter === '__ALL__') return true
-      if (this.selectedGroupFilter === '__UNGROUPED__') return !p.groupName
-      return p.groupName === this.selectedGroupFilter
-    })
+  trackByEnabled(_index: number, item: EnabledSessionItem): string {
+    return item.id
+  }
+
+  formatSessionOptionLabel(p: SavedSshProfileItem): string {
+    const groupPrefix =
+      this.selectedGroupFilter === '__ALL__' && p.groupName ? `[${p.groupName}] ` : ''
+    return p.host ? `${groupPrefix}${p.name} (${p.host})` : `${groupPrefix}${p.name}`
   }
 
   get quickSearchMatches(): SavedSshProfileItem[] {
     const q = this.profileQuery.trim().toLowerCase()
     if (!q) return []
-    const enabledSet = this.enabledIdSet
+    const enabledSet = new Set(this.enabledSessions.map(s => s.id))
     return this.sshProfiles
       .filter(p => {
         if (enabledSet.has(p.id)) return false
@@ -1232,14 +1300,23 @@ export class GuiHubSettingsTabComponent implements OnInit, OnDestroy {
       .slice(0, 8)
   }
 
-  onGroupFilterChanged(): void {
+  onGroupFilterChanged(nextGroup: string): void {
+    this.selectedGroupFilter = nextGroup || '__ALL__'
     this.selectedSessionId = ''
+    this.rebuildPickerOptions()
+    this.cdr.detectChanges()
+  }
+
+  onSessionSelectionChanged(nextId: string): void {
+    this.selectedSessionId = nextId || ''
+    this.cdr.detectChanges()
   }
 
   onAddSelectedSession(): void {
     if (!this.selectedSessionId) return
-    this.onEnableSessionById(this.selectedSessionId)
+    const id = this.selectedSessionId
     this.selectedSessionId = ''
+    this.onEnableSessionById(id)
   }
 
   onEnableSessionById(profileId: string): void {
